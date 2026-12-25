@@ -132,13 +132,18 @@ def check_build() -> None:
         ("app js inlined", "SOURCESHELF" in html and "_trend" in html),
         ("no external <script src>", 'src="assets/' not in html),
         ("no external stylesheet", 'href="assets/' not in html),
+        ("canonical link present", '<link rel="canonical"' in html),
+        ("JSON-LD present", 'application/ld+json' in html),
+        ("no hidden seo-catalog", 'id="seo-catalog"' not in html),
     ]
     for name, ok in checks:
         record(PASS if ok else FAIL, name)
 
     for f, label in (("dist/index.html", "dist page"),
                      ("dist/data/new-arrivals.json", "new-arrivals endpoint"),
-                     ("dist/feed.xml", "RSS feed")):
+                     ("dist/feed.xml", "RSS feed"),
+                     ("dist/sitemap.xml", "XML sitemap"),
+                     ("dist/robots.txt", "robots.txt")):
         p = ROOT / f
         record(PASS if p.exists() else WARN, label,
                f"{p.stat().st_size} B" if p.exists()

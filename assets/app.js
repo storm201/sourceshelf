@@ -438,10 +438,10 @@
     }
 
     const html = picked.map(([c, n]) =>
-      `<button class="tile" data-cat="${esc(c)}" title="Filter by ${esc(c)}">
+      `<a class="tile" href="?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}" title="Filter by ${esc(c)}">
         <b class="t-name">${esc(c)}</b>
         <span class="t-count">${n}</span>
-      </button>`
+      </a>`
     ).join("");
 
     const moreBtn = `<button class="tile tile-more" id="tile-more" aria-label="Explore all categories" title="Explore all categories">
@@ -686,9 +686,38 @@
     else if (isNew) window.scrollTo({ top: 0 });
   }
 
-  // ---------------------------------------------------------- URL state
+  // ---------------------------------------------------------- URL state & SEO head
+  const BASE_TITLE = "SourceShelf — every open-source app on one shelf";
+  function updateHeadMeta() {
+    let title = BASE_TITLE;
+    if (activeAppId) {
+      const app = ALL.find((x) => x.id === activeAppId);
+      if (app) title = `${app.name} — SourceShelf`;
+    } else if (S.view === "new") {
+      title = "New arrivals — SourceShelf";
+    } else if (S.cats.length === 1) {
+      title = `${S.cats[0]} open-source apps — SourceShelf`;
+    }
+    document.title = title;
+
+    const robots = document.querySelector('meta[name="robots"]');
+    if (robots) robots.setAttribute("content", (S.q || S.savedOnly) ? "noindex, follow" : "index, follow");
+
+    const canon = document.querySelector('link[rel="canonical"]');
+    if (canon) {
+      const cp = new URLSearchParams();
+      if (activeAppId) cp.set("app", activeAppId);
+      else if (S.view === "new") cp.set("view", "new");
+      else if (S.cats.length === 1) cp.set("cat", S.cats[0]);
+      const cqs = cp.toString();
+      const base = location.origin && location.origin !== "null" ? location.origin + location.pathname : "";
+      if (base) canon.setAttribute("href", cqs ? `${base}?${cqs}` : base);
+    }
+  }
+
   let urlTimer;
   function syncURL() {
+    updateHeadMeta();
     clearTimeout(urlTimer);
     urlTimer = setTimeout(() => {
       const p = new URLSearchParams();
@@ -998,6 +1027,7 @@
 
     const cat = e.target.closest("[data-cat]");
     if (cat) {
+      e.preventDefault();
       const v = cat.dataset.cat;
       S.cats = S.cats.includes(v) ? S.cats.filter((x) => x !== v) : S.cats.concat(v);
       refresh(); closeSide(); window.scrollTo({ top: 0, behavior: "smooth" }); return;
@@ -1507,6 +1537,7 @@ ${note || "None"}
   buildSidebar();
   buildTiles();
   readURL();
+  updateHeadMeta();
   apply();
   render(true);
   updateChrome();

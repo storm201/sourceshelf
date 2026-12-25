@@ -27,7 +27,14 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote_plus
 from xml.sax.saxutils import escape as xml_escape
+
+DEFAULT_SITE_URL = "https://storm201.github.io/sourceshelf"
+
+
+def site_url() -> str:
+    return (os.environ.get("SITE_URL") or DEFAULT_SITE_URL).strip().rstrip("/")
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
@@ -105,7 +112,7 @@ def write_feed(payload: dict) -> Path | None:
     days = meta.get("newArrivals") or []
     if not days:
         return None
-    site = os.environ.get("SITE_URL", "").strip().rstrip("/")
+    site = site_url()
     items = []
     for g in days[:7]:
         for a in (g.get("apps") or [])[:40]:
@@ -133,24 +140,49 @@ def write_feed(payload: dict) -> Path | None:
     out.write_text(xml, encoding="utf-8")
     return out
 
-def write_sitemap(meta: dict) -> Path | None:
-    """Auto-generates sitemap.xml so it never 404s on GitHub Pages."""
-    site = os.environ.get("SITE_URL", "https://storm201.github.io/sourceshelf").strip().rstrip("/")
+def write_sitemap(meta: dict) -> Path:
+    """Auto-generates sitemap.xml with homepage, new arrivals, and category views."""
+    site = site_url()
     gen_date = meta.get("generatedAt", datetime.now(timezone.utc).isoformat())[:10]
-    
+    urls = [
+        (f"{site}/", "daily", "1.0"),
+        (f"{site}/?view=new", "daily", "0.8"),
+    ]
+    for cat in meta.get("categories") or []:
+        urls.append((f"{site}/?cat={quote_plus(cat)}", "daily", "0.7"))
+
+    entries = "\n".join(
+        "  <url>\n"
+        f"    <loc>{xml_escape(loc)}</loc>\n"
+        f"    <lastmod>{gen_date}</lastmod>\n"
+        f"    <changefreq>{freq}</changefreq>\n"
+        f"    <priority>{prio}</priority>\n"
+        "  </url>"
+        for loc, freq, prio in urls
+    )
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-        '  <url>\n'
-        f'    <loc>{site}/</loc>\n'
-        f'    <lastmod>{gen_date}</lastmod>\n'
-        '    <changefreq>daily</changefreq>\n'
-        '    <priority>1.0</priority>\n'
-        '  </url>\n'
-        '</urlset>\n'
+        f"{entries}\n"
+        "</urlset>\n"
     )
     out = DIST / "sitemap.xml"
     out.write_text(xml, encoding="utf-8")
+    return out
+
+
+def write_robots() -> Path:
+    """Generate robots.txt allowing indexing and pointing to sitemap.xml."""
+    site = site_url()
+    body = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /*?q=\n"
+        "Disallow: /*&q=\n\n"
+        f"Sitemap: {site}/sitemap.xml\n"
+    )
+    out = DIST / "robots.txt"
+    out.write_text(body, encoding="utf-8")
     return out
 
 # ------------------------------------------------------------------ readme
@@ -237,20 +269,48 @@ def build_html() -> tuple[str, dict]:
     html = html.replace('<script src="data/config.js"></script>', f"<script>\n{cfg}\n</script>")
     html = html.replace('<script src="data/apps.js"></script>', f"<script>window.__SOURCESHELF__={payload_str};</script>")
     html = html.replace('<script src="assets/app.js"></script>', f"<script>\n{js}\n</script>")
+    site = site_url()
+    html = html.replace(DEFAULT_SITE_URL, site)
     html = html.replace("</title>", f'</title>\n<meta name="generated" content="{meta.get("generatedAt", "")}">')
 
-    # SEO Injection: Build a static HTML list of all apps for Googlebot
-    seo_lines = ['<noscript><div id="seo-catalog" style="display:none;">']
-    for app in payload.get("apps", []):
+    ld_json = json.dumps({
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "WebSite",
+                "name": "SourceShelf",
+                "url": f"{site}/",
+                "potentialAction": {
+                    "@type": "SearchAction",
+                    "target": f"{site}/?q={{search_term_string}}",
+                    "query-input": "required name=search_term_string",
+                },
+            },
+            {
+                "@type": "CollectionPage",
+                "name": "SourceShelf — open-source app directory",
+                "url": f"{site}/",
+                "description": f"Filterable directory of {count_fmt} popular open-source apps crawled nightly from GitHub.",
+            },
+        ],
+    }, separators=(",", ":"))
+    html = html.replace("</head>", f'<script type="application/ld+json">{ld_json}</script>\n</head>')
+
+    # Pre-render visible top apps inside #grid for crawlers and instant initial HTML; app.js hydrates on load.
+    top_apps = sorted(payload.get("apps", []), key=lambda a: a.get("stars", 0), reverse=True)[:24]
+    ssr_cards = []
+    for app in top_apps:
         name = xml_escape(app.get("name", ""))
         desc = xml_escape(app.get("description", ""))
         url = xml_escape(app.get("url") or f"https://github.com/{app.get('id', '')}")
         cat = xml_escape(app.get("category", ""))
-        seo_lines.append(f'<article><h2><a href="{url}">{name}</a></h2><p>{desc}</p><span>{cat}</span></article>')
-    seo_lines.append('</div></noscript>')
-    
-    # Inject SEO block at the end of <main>
-    html = html.replace('</main>', '\n'.join(seo_lines) + '\n</main>')
+        stars = app.get("stars", 0)
+        ssr_cards.append(
+            f'<article class="card"><div class="card-head"><h3><a href="{url}" rel="noopener">{name}</a></h3>'
+            f'<span class="card-stars">{stars:,}</span></div><p class="card-desc">{desc}</p>'
+            f'<div class="card-foot"><span class="card-cat">{cat}</span></div></article>'
+        )
+    html = html.replace('<div class="grid g3" id="grid"></div>', f'<div class="grid g3" id="grid">{"".join(ssr_cards)}</div>')
 
     return html, meta
 
@@ -320,7 +380,8 @@ def main() -> int:
 
     arrivals = write_new_arrivals_json(payload)
     feed = write_feed(payload)
-    sitemap = write_sitemap(meta) 
+    sitemap = write_sitemap(meta)
+    robots = write_robots()
     readme_updated = update_readme(meta)
 
     # ---- report
@@ -333,6 +394,8 @@ def main() -> int:
         print(f"wrote {feed.relative_to(ROOT)}")
     if sitemap:
         print(f"wrote {sitemap.relative_to(ROOT)}")
+    if robots:
+        print(f"wrote {robots.relative_to(ROOT)}")
     if readme_updated:
         print(f"updated README.md  ({meta.get('count'):,} apps, {meta.get('withDownloads', 0):,} downloads)")
     print(f"supabase config: {'injected (' + cfg['url'] + ')' if cfg else 'none (static only)'}")

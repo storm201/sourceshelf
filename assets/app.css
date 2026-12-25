@@ -948,6 +948,7 @@ input[type="range"]::-moz-range-thumb {
   gap: 6px;
 }
 .tile {
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
